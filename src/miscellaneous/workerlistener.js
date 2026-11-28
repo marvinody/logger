@@ -3,6 +3,7 @@ const webhookLogger = require('./webhooklogger')
 const Zabbix = require('zabbix-promise')
 
 const workerCrashes = {}
+const BOOT_LOOP_WINDOW_MS = 60 * 1000 // crashes within this window count toward boot-loop detection
 let statsObj = {}
 
 const allWorkers = []
@@ -132,8 +133,11 @@ module.exports = async worker => {
       global.logger.info(`Worker ${worker.id} hosting ${worker.shardStart}-${worker.shardStart} successfully killed.`)
       global.webhook.generic(`Worker ${worker.id} hosting ${worker.shardStart}-${worker.shardStart} successfully killed.`)
     } else if (workerCrashes[worker.rangeForShard] >= 2) {
-      global.logger.error(`Worker ${worker.id} hosting ${worker.rangeForShard} will not be respawned due to a detected boot loop.`)
-      global.webhook.fatal(`Worker ${worker.id} hosting ${worker.rangeForShard} will not be respawned due to a detected boot loop. | ${worker.id}`)
+      // Don't leave the master alive with missing shards: pm2 would keep reporting "online"
+      // while nothing is connected. Exit so pm2 restarts the whole process (and counts it).
+      global.logger.error(`Worker ${worker.id} hosting ${worker.rangeForShard} is in a boot loop. Exiting master so the process manager can restart it.`)
+      global.webhook.fatal(`Worker ${worker.id} hosting ${worker.rangeForShard} is in a boot loop. Exiting master so the process manager can restart it. | ${worker.id}`)
+      setTimeout(() => process.exit(1), 5000) // give the webhook a moment to send
     } else {
       global.logger.error(`Worker ${worker.id} died with code ${code}, hosting ${worker.rangeForShard}. Attempting to respawn a replacement.`)
       global.webhook.fatal(`Worker ${worker.id} died with code ${code}, hosting ${worker.rangeForShard}. Attempting to respawn a replacement.`)
@@ -154,7 +158,7 @@ module.exports = async worker => {
       setTimeout(() => {
         if (workerCrashes[worker.rangeForShard] === 1) delete workerCrashes[worker.rangeForShard]
         else workerCrashes[worker.rangeForShard]--
-      })
+      }, BOOT_LOOP_WINDOW_MS)
     }
   })
 }

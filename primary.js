@@ -7,8 +7,13 @@ require('dotenv').config()
 const staggerLaunchQueue = []
 let staggerInterval
 
+const GATEWAY_RETRY_BASE_MS = 5000
+const GATEWAY_RETRY_MAX_MS = 5 * 60 * 1000
+let gatewayAttempts = 0
+
 async function init () {
   sa.get('https://discord.com/api/gateway/bot').set('Authorization', `Bot ${process.env.BOT_TOKEN}`).then(async b => {
+    gatewayAttempts = 0
     const totalShards = b.body.shards // get recommended shard count
     let shardsPerWorker
     if (process.env.USE_MAX_CONCURRENCY === 'true') { // eslint-disable-line eqeqeq
@@ -50,7 +55,18 @@ async function init () {
       Object.assign(worker, { type: 'bot', shardStart, shardEnd, rangeForShard, totalShards })
       addListeners(worker)
     }
-  }).catch(console.error)
+  }).catch(e => {
+    // If this fails (e.g. DNS/network not up yet after a reboot), no workers are ever forked
+    // and the master would sit idle forever while pm2 reports it as online. Retry instead.
+    if (e.status === 401) {
+      global.logger.error('Discord rejected the bot token (401) while fetching gateway info. Exiting.')
+      process.exit(1)
+    }
+    gatewayAttempts++
+    const delay = Math.min(GATEWAY_RETRY_BASE_MS * 2 ** (gatewayAttempts - 1), GATEWAY_RETRY_MAX_MS)
+    global.logger.error(`Failed to fetch gateway info from Discord (attempt ${gatewayAttempts}): ${e.code || e.status || e.message}. Retrying in ${delay / 1000}s.`)
+    setTimeout(init, delay)
+  })
 }
 
 function staggerLaunch (info) {
